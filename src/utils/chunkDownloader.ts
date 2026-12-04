@@ -2,10 +2,8 @@ import { Capacitor, CapacitorHttp } from '@capacitor/core';
 import type { MediaFormatMode } from '../types/media';
 import { DEFAULT_BACKEND_URL, resolveStream } from './api';
 import { normalizeBackendUrl } from './formatters';
-import { extractYouTubeVideoId } from './youtube';
-import { resolveYouTubeDirect } from './youtubeDirect';
 
-export const CHUNK_SIZE_BYTES = 2.5 * 1024 * 1024;
+export const CHUNK_SIZE_BYTES = 4 * 1024 * 1024;
 export const NATIVE_CHUNK_SIZE_BYTES = 8 * 1024 * 1024;
 
 export interface ChunkDownloadProgress {
@@ -29,7 +27,7 @@ export function buildChunkedStreamUrl(
   startOffset: number
 ): string {
   const base = normalizeBackendUrl(backendUrl) || DEFAULT_BACKEND_URL;
-  return `${base}/api/stream?url=${encodeURIComponent(targetUrl)}&mode=${encodeURIComponent(mode)}&quality=${encodeURIComponent(quality)}&chunked=1&start=${startOffset}`;
+  return `${base}/api/stream?__route=stream&url=${encodeURIComponent(targetUrl)}&mode=${encodeURIComponent(mode)}&quality=${encodeURIComponent(quality)}&chunked=1&start=${startOffset}`;
 }
 
 export function parseContentRangeTotal(contentRange: string | null): number | null {
@@ -177,15 +175,14 @@ async function downloadBinaryWithCapacitorHttp(
   let offset = 0;
   let chunkIdx = 1;
 
-  // The first request doubles as the probe, so there is no separate HEAD round-trip.
   let first: Awaited<ReturnType<typeof CapacitorHttp.get>>;
   try {
     first = await CapacitorHttp.get({
       url,
       headers: rangeHeaders(0, NATIVE_CHUNK_SIZE_BYTES - 1),
       responseType: 'blob',
-      connectTimeout: 10000,
-      readTimeout: 30000,
+      connectTimeout: 15000,
+      readTimeout: 45000,
     });
   } catch {
     return null;
@@ -240,7 +237,6 @@ async function downloadBinaryWithCapacitorHttp(
     chunkIndex: chunkIdx,
   });
 
-  // 200 means the server ignored Range and we already hold the whole file.
   const rangeHonoured = first.status === 206;
 
   while (rangeHonoured && total !== null && offset < total) {
@@ -254,8 +250,8 @@ async function downloadBinaryWithCapacitorHttp(
         url,
         headers: rangeHeaders(offset, end),
         responseType: 'blob',
-        connectTimeout: 10000,
-        readTimeout: 30000,
+        connectTimeout: 15000,
+        readTimeout: 45000,
       });
     } catch {
       break;
@@ -367,41 +363,22 @@ export async function downloadMediaInChunks(params: {
     chunkIndex: 1,
   });
 
-  const isNative = Capacitor.isNativePlatform();
-
-  // Step 1: YouTube resolves on the phone (real IP, no server round-trip)
+  // The server resolves (it can sign YouTube requests). Direct URL when possible.
   let downloadUrl = targetUrl;
-  const ytId = extractYouTubeVideoId(targetUrl);
-
-  if (ytId && isNative) {
-    const direct = await resolveYouTubeDirect(ytId, mode, quality);
-    if (direct) {
-      downloadUrl = direct.url;
-    }
-  }
-
-  // Step 1b: other page URLs still need the server
-  if (downloadUrl === targetUrl) {
-    const needsServerResolve =
-      /archive\.org\/details\//i.test(targetUrl) || /\/api\/v1\/videos\//i.test(targetUrl);
-    if (needsServerResolve) {
-      const resolved = await resolveStream(backendUrl, targetUrl, mode, quality, {
-        timeoutMs: 12000,
-        fetchImpl,
-        signal,
-      });
-      if (resolved.resolved && resolved.directUrl) {
-        downloadUrl = resolved.directUrl;
-      }
-    }
+  const resolved = await resolveStream(backendUrl, targetUrl, mode, quality, {
+    timeoutMs: 25000,
+    fetchImpl,
+    signal,
+  });
+  if (resolved.resolved && resolved.directUrl) {
+    downloadUrl = resolved.directUrl;
   }
 
   if (isLikelyLiveStreamUrl(downloadUrl)) {
     throw new Error('Live HLS streams cannot be downloaded offline.');
   }
 
-  // Step 2: native direct download, 8 MB ranges
-  if (isNative) {
+  if (Capacitor.isNativePlatform()) {
     const nativeRes = await downloadBinaryWithCapacitorHttp(
       downloadUrl,
       fallbackMime,
@@ -413,7 +390,6 @@ export async function downloadMediaInChunks(params: {
     }
   }
 
-  // Step 3: direct browser fetch
   const directRes = await downloadFromDirectCandidate(
     downloadUrl,
     signal,
@@ -425,7 +401,7 @@ export async function downloadMediaInChunks(params: {
     return directRes;
   }
 
-  // Step 4: chunked proxy fallback
+  // Proxy chunks
   const collectedChunks: Uint8Array[] = [];
   let offset = 0;
   let chunkIndex = 1;
