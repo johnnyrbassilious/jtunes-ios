@@ -3,7 +3,7 @@ import { detectPlatform, normalizeBackendUrl } from './formatters';
 
 export const DEFAULT_BACKEND_URL = 'https://tubidy-vercel-api.vercel.app';
 export const BACKEND_URL_STORAGE_KEY = 'tubidy_backend_url';
-export const RESOLVE_STREAM_TIMEOUT_MS = 8000;
+export const RESOLVE_STREAM_TIMEOUT_MS = 15000;
 
 export type SearchSource = 'youtube' | 'ytmusic';
 
@@ -166,9 +166,7 @@ export function normalizeMediaItem(
     undefined;
 
   const isLiveRadio =
-    obj.isLiveRadio === true ||
-    filterHint === 'radio' ||
-    typeof obj.stationuuid === 'string';
+    obj.isLiveRadio === true || filterHint === 'radio' || typeof obj.stationuuid === 'string';
 
   const mediaType = inferMediaTypeFromRaw(obj, resolvedUrl, uploader, platform, filterHint);
 
@@ -226,8 +224,7 @@ export function applyStrictSearchFilter(
   if (filter === 'podcasts') {
     return items.filter(
       (item) =>
-        item.mediaType === 'audio' ||
-        (item.platform ?? '').toLowerCase().includes('podcast')
+        item.mediaType === 'audio' || (item.platform ?? '').toLowerCase().includes('podcast')
     );
   }
   if (filter === 'radio') {
@@ -243,7 +240,7 @@ export function buildStreamUrl(
   quality: string
 ): string {
   const base = normalizeBackendUrl(backendUrl) || DEFAULT_BACKEND_URL;
-  return `${base}/api/stream?url=${encodeURIComponent(targetUrl)}&mode=${encodeURIComponent(mode)}&quality=${encodeURIComponent(quality)}`;
+  return `${base}/api/stream?__route=stream&url=${encodeURIComponent(targetUrl)}&mode=${encodeURIComponent(mode)}&quality=${encodeURIComponent(quality)}`;
 }
 
 export function buildRelatedUrl(
@@ -251,7 +248,7 @@ export function buildRelatedUrl(
   params: { id: string; title: string; uploader: string; historyArtists?: readonly string[] }
 ): string {
   const base = normalizeBackendUrl(backendUrl) || DEFAULT_BACKEND_URL;
-  let url = `${base}/api/related?id=${encodeURIComponent(params.id)}&title=${encodeURIComponent(params.title)}&uploader=${encodeURIComponent(params.uploader)}`;
+  let url = `${base}/api/related?__route=related&id=${encodeURIComponent(params.id)}&title=${encodeURIComponent(params.title)}&uploader=${encodeURIComponent(params.uploader)}`;
   const artists = (params.historyArtists ?? [])
     .map((a) => a.trim())
     .filter(Boolean);
@@ -295,7 +292,7 @@ export async function pingServer(backendUrl: string): Promise<PingResult> {
 
   const startedAt = performance.now();
   try {
-    const response = await fetch(`${base}/api/ping`, {
+    const response = await fetch(`${base}/api/ping?__route=ping`, {
       method: 'GET',
       cache: 'no-store',
     });
@@ -326,7 +323,9 @@ export async function pingServer(backendUrl: string): Promise<PingResult> {
 
 export async function fetchMediaInfo(backendUrl: string, targetUrl: string): Promise<MediaItem> {
   const base = normalizeBackendUrl(backendUrl) || DEFAULT_BACKEND_URL;
-  const response = await fetch(`${base}/api/info?url=${encodeURIComponent(targetUrl)}`);
+  const response = await fetch(
+    `${base}/api/info?__route=info&url=${encodeURIComponent(targetUrl)}`
+  );
   if (!response.ok) {
     throw new Error(await parseErrorMessage(response));
   }
@@ -370,46 +369,6 @@ export async function searchRadioStations(
   } catch {
     return [];
   }
-}
-
-export async function searchPipedMusicSongs(
-  query: string,
-  fetchImpl: typeof fetch = fetch
-): Promise<MediaItem[]> {
-  const pipedHosts = ['https://pipedapi.kavin.rocks', 'https://api.piped.private.coffee'];
-  for (const host of pipedHosts) {
-    try {
-      const resp = await fetchImpl(
-        `${host}/search?q=${encodeURIComponent(query)}&filter=music_songs`
-      );
-      if (!resp.ok) {
-        continue;
-      }
-      const data = (await resp.json()) as { items?: Array<Record<string, unknown>> };
-      if (!Array.isArray(data.items) || data.items.length === 0) {
-        continue;
-      }
-      const items = data.items
-        .map((entry) =>
-          normalizeMediaItem(
-            {
-              ...entry,
-              mediaType: 'audio',
-              platform: 'YT Music',
-            },
-            '',
-            'audio'
-          )
-        )
-        .filter((item): item is MediaItem => item !== null && Boolean(item.url));
-      if (items.length > 0) {
-        return items;
-      }
-    } catch {
-      // Try next Piped host
-    }
-  }
-  return [];
 }
 
 function normalizeDedupeField(value: string): string {
@@ -464,45 +423,22 @@ export async function searchMedia(
 
   try {
     const response = await fetchImpl(
-      `${base}/api/search?q=${encodeURIComponent(query)}&filter=${encodeURIComponent(filter)}&source=${encodeURIComponent(source)}`
+      `${base}/api/search?__route=search&q=${encodeURIComponent(query)}&filter=${encodeURIComponent(filter)}&source=${encodeURIComponent(source)}`
     );
     if (!response.ok) {
       if (filter === 'radio') {
         return dedupeMediaItems(await searchRadioStations(query, fetchImpl));
       }
-      if (filter === 'audio') {
-        const audioFallback = await searchPipedMusicSongs(query, fetchImpl);
-        if (audioFallback.length > 0) {
-          return dedupeMediaItems(audioFallback);
-        }
-      }
       throw new Error(await parseErrorMessage(response));
     }
     const payload = await response.json();
     const normalized = normalizeSearchResults(payload, filter);
-    const strictResults = dedupeMediaItems(applyStrictSearchFilter(normalized, filter));
-
-    if (strictResults.length === 0 && filter === 'radio') {
-      return dedupeMediaItems(await searchRadioStations(query, fetchImpl));
-    }
-    if (strictResults.length === 0 && filter === 'audio') {
-      const musicSongs = await searchPipedMusicSongs(query, fetchImpl);
-      if (musicSongs.length > 0) {
-        return dedupeMediaItems(musicSongs);
-      }
-    }
-    return strictResults;
+    return dedupeMediaItems(applyStrictSearchFilter(normalized, filter));
   } catch (err) {
     if (filter === 'radio') {
       const radioResults = await searchRadioStations(query, fetchImpl);
       if (radioResults.length > 0) {
         return dedupeMediaItems(radioResults);
-      }
-    }
-    if (filter === 'audio') {
-      const musicSongs = await searchPipedMusicSongs(query, fetchImpl);
-      if (musicSongs.length > 0) {
-        return dedupeMediaItems(musicSongs);
       }
     }
     throw err;
@@ -523,7 +459,7 @@ export async function fetchSearchSuggestions(
   const timer = setTimeout(() => controller.abort(), 2500);
   try {
     const response = await fetchImpl(
-      `${base}/api/suggestions?q=${encodeURIComponent(trimmed)}`,
+      `${base}/api/suggestions?__route=suggestions&q=${encodeURIComponent(trimmed)}`,
       { signal: controller.signal }
     );
     if (!response.ok) {
@@ -549,7 +485,9 @@ export async function fetchSearchSuggestions(
       const text =
         typeof entry === 'string'
           ? entry.trim()
-          : entry && typeof entry === 'object' && typeof (entry as Record<string, unknown>).query === 'string'
+          : entry &&
+              typeof entry === 'object' &&
+              typeof (entry as Record<string, unknown>).query === 'string'
             ? String((entry as Record<string, unknown>).query).trim()
             : '';
       if (text && !seen.has(text.toLowerCase())) {
@@ -582,15 +520,10 @@ export async function searchMediaSmart(
     return { items, correctedQuery: null };
   }
 
-  // Typo recovery: query suggestions and local fuzzy candidates
   const remoteSuggestions = await fetchSearchSuggestions(backendUrl, query, fetchImpl);
   const candidate =
-    remoteSuggestions.find(
-      (s) => s.toLowerCase() !== query.trim().toLowerCase()
-    ) ??
-    options?.localCandidates?.find(
-      (s) => s.toLowerCase() !== query.trim().toLowerCase()
-    );
+    remoteSuggestions.find((s) => s.toLowerCase() !== query.trim().toLowerCase()) ??
+    options?.localCandidates?.find((s) => s.toLowerCase() !== query.trim().toLowerCase());
 
   if (!candidate) {
     return { items: [], correctedQuery: null };
@@ -609,7 +542,13 @@ export async function resolveStream(
   mode: MediaFormatMode,
   quality: string,
   options?: { timeoutMs?: number; fetchImpl?: typeof fetch; signal?: AbortSignal }
-): Promise<{ directUrl: string; fallbackUrl: string; resolved: boolean }> {
+): Promise<{
+  directUrl: string;
+  fallbackUrl: string;
+  resolved: boolean;
+  audioUrl?: string;
+  audioMime?: string;
+}> {
   const base = normalizeBackendUrl(backendUrl) || DEFAULT_BACKEND_URL;
   const fallbackUrl = buildStreamUrl(base, targetUrl, mode, quality);
   const timeoutMs = options?.timeoutMs ?? RESOLVE_STREAM_TIMEOUT_MS;
@@ -622,7 +561,7 @@ export async function resolveStream(
 
   try {
     const response = await fetchImpl(
-      `${base}/api/resolve-stream?url=${encodeURIComponent(targetUrl)}&mode=${encodeURIComponent(mode)}&quality=${encodeURIComponent(quality)}`,
+      `${base}/api/resolve-stream?__route=resolve-stream&url=${encodeURIComponent(targetUrl)}&mode=${encodeURIComponent(mode)}&quality=${encodeURIComponent(quality)}`,
       { signal: controller.signal }
     );
     if (!response.ok) {
@@ -637,7 +576,13 @@ export async function resolveStream(
     if (!directUrl) {
       return { directUrl: fallbackUrl, fallbackUrl, resolved: false };
     }
-    return { directUrl, fallbackUrl, resolved: true };
+    return {
+      directUrl,
+      fallbackUrl,
+      resolved: true,
+      audioUrl: typeof payload.audioUrl === 'string' ? payload.audioUrl : undefined,
+      audioMime: typeof payload.audioMime === 'string' ? payload.audioMime : undefined,
+    };
   } catch {
     return { directUrl: fallbackUrl, fallbackUrl, resolved: false };
   } finally {
