@@ -7,7 +7,7 @@ import React, {
   useRef,
   useState,
 } from 'react';
-import { Capacitor, CapacitorHttp } from '@capacitor/core';
+import { Capacitor } from '@capacitor/core';
 import { NativeAudio } from '@capgo/capacitor-native-audio';
 import { Maximize2, Minimize2, PictureInPicture2 } from 'lucide-react';
 import {
@@ -55,7 +55,6 @@ import {
   recordListenHistoryEntry,
 } from '../utils/profileAndHistory';
 import { extractYouTubeVideoId } from '../utils/youtube';
-import { resolveYouTubeDirect } from '../utils/youtubeDirect';
 
 interface ResolvedStreamCacheEntry {
   url: string;
@@ -230,31 +229,6 @@ function getEffectiveRequestMode(
   slowNetwork: boolean
 ): MediaFormatMode {
   return isAudioOnly || slowNetwork || track.mode === 'audio' ? 'audio' : 'video';
-}
-
-async function resolveNativeIosInnertubeStream(
-  videoId: string,
-  mode: MediaFormatMode,
-  quality: string,
-  preferLowestOverhead: boolean,
-  signal?: AbortSignal
-): Promise<ResolvedStreamCacheEntry | null> {
-  if (!Capacitor.isNativePlatform() || signal?.aborted) {
-    return null;
-  }
-  void preferLowestOverhead;
-  const resolved = await resolveYouTubeDirect(videoId, mode, quality as VideoQuality);
-  if (!resolved || signal?.aborted) {
-    return null;
-  }
-  return {
-    url: resolved.url,
-    mime: resolved.mime,
-    audioUrl: resolved.audioUrl,
-    audioMime: resolved.audioMime,
-    isHls: resolved.isHls,
-    expiresAt: computeStreamExpiry(resolved.url),
-  };
 }
 
 interface PlayerProviderProps {
@@ -732,22 +706,6 @@ export function PlayerProvider({
         cacheMap.delete(cacheKey);
       }
 
-      const slowNetwork = isSlowNetworkConnection();
-
-      if (ytId && Capacitor.isNativePlatform()) {
-        const nativeEntry = await resolveNativeIosInnertubeStream(
-          ytId,
-          requestMode,
-          quality,
-          slowNetwork,
-          signal
-        );
-        if (nativeEntry && !signal?.aborted) {
-          cacheMap.set(cacheKey, nativeEntry);
-          return { entry: nativeEntry, cacheKey };
-        }
-      }
-
       if (signal?.aborted) {
         return { entry: null, cacheKey };
       }
@@ -761,6 +719,8 @@ export function PlayerProvider({
         const entry: ResolvedStreamCacheEntry = {
           url: result.directUrl,
           mime: requestMode === 'audio' ? 'audio/mp4' : 'video/mp4',
+          audioUrl: result.audioUrl,
+          audioMime: result.audioMime,
           expiresAt: computeStreamExpiry(result.directUrl),
         };
         cacheMap.set(cacheKey, entry);
@@ -830,6 +790,9 @@ export function PlayerProvider({
       stopBackgroundKeepAlive();
       if (mediaEl.src !== src) {
         mediaEl.src = src;
+      }
+      if (mediaEl instanceof HTMLVideoElement) {
+        mediaEl.muted = false;
       }
       mediaEl.playbackRate = rate;
       mediaEl.loop = false;
@@ -1282,7 +1245,7 @@ export function PlayerProvider({
       nextMode,
       defaultQuality,
       controller.signal,
-      4500
+      20000
     ).catch(() => {});
 
     return () => {
@@ -2360,7 +2323,7 @@ export function PlayerProvider({
       'audio',
       defaultQuality,
       undefined,
-      8000
+      20000
     ).catch(() => null);
 
     const audioUrl = resolved?.entry?.audioUrl ?? resolved?.entry?.url;
@@ -2936,7 +2899,7 @@ export function PlayerProvider({
     try {
       const base = normalizeBackendUrl(backendUrl) || DEFAULT_BACKEND_URL;
       const altQuery = `${currentTrack.title} ${currentTrack.uploader} lyrics audio`.trim();
-      const searchUrl = `${base}/api/search?q=${encodeURIComponent(altQuery)}&filter=all`;
+      const searchUrl = `${base}/api/search?__route=search&q=${encodeURIComponent(altQuery)}&filter=all`;
       const resp = await fetch(searchUrl);
       if (!resp.ok) {
         throw new Error(`HTTP ${resp.status}`);
@@ -3189,7 +3152,6 @@ export function PlayerProvider({
       <audio
         ref={audioRef}
         playsInline
-        crossOrigin={eqEnabled ? 'anonymous' : undefined}
         preload="auto"
         aria-hidden="true"
         className="hidden"
@@ -3237,8 +3199,6 @@ export function PlayerProvider({
 
 export function usePlayer(): PlayerContextValue {
   const ctx = useContext(PlayerContext);
-  if (!ctx) {
-    throw new Error('usePlayer must be used inside a PlayerProvider');
-  }
+  if (!ctx) throw new Error('usePlayer must be used inside a PlayerProvider');
   return ctx;
 }
