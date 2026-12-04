@@ -7,6 +7,10 @@ export const RESOLVE_STREAM_TIMEOUT_MS = 15000;
 
 export type SearchSource = 'youtube' | 'ytmusic';
 
+function routeHeaders(route: string): Record<string, string> {
+  return { 'X-Jtunes-Route': route };
+}
+
 export function getSavedBackendUrl(): string {
   if (typeof window === 'undefined' || !window.localStorage) {
     return DEFAULT_BACKEND_URL;
@@ -295,6 +299,7 @@ export async function pingServer(backendUrl: string): Promise<PingResult> {
     const response = await fetch(`${base}/api/ping?__route=ping`, {
       method: 'GET',
       cache: 'no-store',
+      headers: routeHeaders('ping'),
     });
     const latencyMs = Math.max(1, Math.round(performance.now() - startedAt));
     if (!response.ok) {
@@ -324,7 +329,8 @@ export async function pingServer(backendUrl: string): Promise<PingResult> {
 export async function fetchMediaInfo(backendUrl: string, targetUrl: string): Promise<MediaItem> {
   const base = normalizeBackendUrl(backendUrl) || DEFAULT_BACKEND_URL;
   const response = await fetch(
-    `${base}/api/info?__route=info&url=${encodeURIComponent(targetUrl)}`
+    `${base}/api/info?__route=info&url=${encodeURIComponent(targetUrl)}`,
+    { headers: routeHeaders('info') }
   );
   if (!response.ok) {
     throw new Error(await parseErrorMessage(response));
@@ -423,7 +429,8 @@ export async function searchMedia(
 
   try {
     const response = await fetchImpl(
-      `${base}/api/search?__route=search&q=${encodeURIComponent(query)}&filter=${encodeURIComponent(filter)}&source=${encodeURIComponent(source)}`
+      `${base}/api/search?__route=search&q=${encodeURIComponent(query)}&filter=${encodeURIComponent(filter)}&source=${encodeURIComponent(source)}`,
+      { headers: routeHeaders('search') }
     );
     if (!response.ok) {
       if (filter === 'radio') {
@@ -460,7 +467,7 @@ export async function fetchSearchSuggestions(
   try {
     const response = await fetchImpl(
       `${base}/api/suggestions?__route=suggestions&q=${encodeURIComponent(trimmed)}`,
-      { signal: controller.signal }
+      { signal: controller.signal, headers: routeHeaders('suggestions') }
     );
     if (!response.ok) {
       return [];
@@ -548,6 +555,8 @@ export async function resolveStream(
   resolved: boolean;
   audioUrl?: string;
   audioMime?: string;
+  status?: number;
+  error?: string;
 }> {
   const base = normalizeBackendUrl(backendUrl) || DEFAULT_BACKEND_URL;
   const fallbackUrl = buildStreamUrl(base, targetUrl, mode, quality);
@@ -562,10 +571,23 @@ export async function resolveStream(
   try {
     const response = await fetchImpl(
       `${base}/api/resolve-stream?__route=resolve-stream&url=${encodeURIComponent(targetUrl)}&mode=${encodeURIComponent(mode)}&quality=${encodeURIComponent(quality)}`,
-      { signal: controller.signal }
+      { signal: controller.signal, headers: routeHeaders('resolve-stream') }
     );
     if (!response.ok) {
-      return { directUrl: fallbackUrl, fallbackUrl, resolved: false };
+      let message = '';
+      try {
+        const body = (await response.json()) as Record<string, unknown>;
+        if (typeof body.error === 'string') message = body.error;
+      } catch {
+        // Ignore
+      }
+      return {
+        directUrl: fallbackUrl,
+        fallbackUrl,
+        resolved: false,
+        status: response.status,
+        error: message,
+      };
     }
     const payload = (await response.json()) as Record<string, unknown>;
     const directUrl =
@@ -602,7 +624,10 @@ export async function fetchRelatedMedia(
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 6000);
     try {
-      const response = await fetchImpl(url, { signal: controller.signal });
+      const response = await fetchImpl(url, {
+        signal: controller.signal,
+        headers: routeHeaders('related'),
+      });
       if (!response.ok) {
         return [];
       }
