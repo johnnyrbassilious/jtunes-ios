@@ -61,24 +61,14 @@ interface ResolvedStreamCacheEntry {
   url: string;
   mime: string;
   expiresAt: number;
-  /** Separate audio-only track, present when `url` carries no audio. */
   audioUrl?: string;
   audioMime?: string;
-  /** `url` is an HLS manifest; the native player muxes it for us. */
   isHls?: boolean;
 }
 
 interface NetworkInformationLike {
   effectiveType?: string;
   saveData?: boolean;
-}
-
-interface NativeInnertubeProfile {
-  name: string;
-  userAgent: string;
-  clientNameHeader: string;
-  clientVersion: string;
-  clientPayload: Record<string, unknown>;
 }
 
 const NATIVE_AUDIO_ASSET_ID = 'jtunes-active-track';
@@ -2865,7 +2855,8 @@ export function PlayerProvider({
   handleEndedRef.current = handleEnded;
 
   const handleMediaError = useCallback(() => {
-    if (isNativeAudioActiveRef.current) {
+    const isDualVideoLeg = dualAudioActiveRef.current;
+    if (isNativeAudioActiveRef.current && !isDualVideoLeg) {
       return;
     }
     clearStallRecoveryTimer();
@@ -2903,6 +2894,11 @@ export function PlayerProvider({
       setPlayerError(null);
       setIsBuffering(true);
       setYoutubeFallbackId(ytId);
+      return;
+    }
+
+    if (isDualVideoLeg) {
+      dualAudioActiveRef.current = false;
       return;
     }
 
@@ -3148,7 +3144,6 @@ export function PlayerProvider({
             <video
               ref={videoRef}
               playsInline
-              crossOrigin={eqEnabled ? 'anonymous' : undefined}
               preload="auto"
               aria-label={currentTrack ? `Media player: ${currentTrack.title}` : 'Media player'}
               className={
