@@ -1,4 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Capacitor } from '@capacitor/core';
+import { Directory, Filesystem } from '@capacitor/filesystem';
 import {
   AlertCircle,
   ChevronDown,
@@ -44,6 +46,19 @@ import { convertBlobToMp3 } from '../utils/mp3Encoder';
 import { PLAYBACK_RATES } from '../utils/playerLogic';
 import { MediaActionSheet, type ActionSheetTarget } from './MediaActionSheet';
 import { ThumbnailArt } from './ThumbnailArt';
+
+function blobToBase64(blob: Blob): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onloadend = () => {
+      const result = String(reader.result ?? '');
+      const comma = result.indexOf(',');
+      resolve(comma >= 0 ? result.slice(comma + 1) : result);
+    };
+    reader.onerror = () => reject(reader.error);
+    reader.readAsDataURL(blob);
+  });
+}
 
 export function FullScreenPlayer() {
   const {
@@ -94,13 +109,11 @@ export function FullScreenPlayer() {
     hasLyrics: false,
   });
 
-  // Top-right "..." action sheet state for current track
   const [trackMenuTarget, setTrackMenuTarget] = useState<ActionSheetTarget | null>(null);
   const [playlists, setPlaylists] = useState<PlaylistRecord[]>([]);
   const [isSharingMp3, setIsSharingMp3] = useState(false);
   const [actionNotice, setActionNotice] = useState<string | null>(null);
 
-  // Real-time vertical drag & smooth sheet mount states
   const [playerEntered, setPlayerEntered] = useState(false);
   const [dragOffsetY, setDragOffsetY] = useState(0);
   const [isDraggingPlayer, setIsDraggingPlayer] = useState(false);
@@ -164,7 +177,6 @@ export function FullScreenPlayer() {
     };
   }, []);
 
-  // Reset drag & drawer states and trigger smooth entrance when player opens
   useEffect(() => {
     if (playerEnterRafRef.current !== null) {
       window.cancelAnimationFrame(playerEnterRafRef.current);
@@ -196,7 +208,6 @@ export function FullScreenPlayer() {
     }
   }, [isExpanded, setIsQueueOpen]);
 
-  // Smooth bottom-up slide animation for Up Next sheet
   useEffect(() => {
     if (queueTimerRef.current !== null) {
       window.clearTimeout(queueTimerRef.current);
@@ -228,7 +239,6 @@ export function FullScreenPlayer() {
     }
   }, [isQueueOpen, queueMounted]);
 
-  // Track active row drag on window so fast moves and iOS WKWebView touch drags never drop or read stale state
   useEffect(() => {
     const handleWindowPointerMove = (e: PointerEvent) => {
       const current = queueDragRef.current;
@@ -299,7 +309,6 @@ export function FullScreenPlayer() {
     };
   }, [reorderQueueItem]);
 
-  // Auto-scroll Up Next smoothly so NOW PLAYING sits near the top while previous tracks remain scrollable above
   useEffect(() => {
     if (!isQueueOpen || !queueEntered) {
       return;
@@ -317,7 +326,6 @@ export function FullScreenPlayer() {
     return () => window.clearTimeout(timer);
   }, [isQueueOpen, queueEntered, currentIndex]);
 
-  // Fetch time-synced / plain lyrics automatically on track change
   useEffect(() => {
     setLyricsViewOpen(false);
     setLyrics({ synced: [], plain: [], hasLyrics: false });
@@ -352,7 +360,6 @@ export function FullScreenPlayer() {
     [lyrics.synced, currentTime]
   );
 
-  // Auto-scroll active synced lyric line into view
   useEffect(() => {
     if (!isLyricsViewOpen || activeLyricIndex < 0) {
       return;
@@ -363,7 +370,6 @@ export function FullScreenPlayer() {
     });
   }, [isLyricsViewOpen, activeLyricIndex]);
 
-  // Auto-clear brief inline action notice
   useEffect(() => {
     if (!actionNotice) {
       return;
@@ -547,6 +553,23 @@ export function FullScreenPlayer() {
         };
 
         await saveMediaToDB(record);
+
+        window.dispatchEvent(new CustomEvent('jtunes:library-updated'));
+
+        try {
+          if (Capacitor.isNativePlatform()) {
+            const baseName = sanitizeFilename(`${item.uploader} - ${item.title}`, 'track');
+            const ext = mode === 'audio' ? 'mp3' : 'mp4';
+            await Filesystem.writeFile({
+              path: `Jtunes/${baseName}.${ext}`,
+              data: await blobToBase64(finalBlob),
+              directory: Directory.Documents,
+              recursive: true,
+            });
+          }
+        } catch {
+          // Keep the IndexedDB copy if the filesystem write fails.
+        }
 
         if (attachToPlaylistId) {
           setPlaylists((prev) =>
@@ -1025,7 +1048,6 @@ export function FullScreenPlayer() {
           : 'transition-transform duration-[320ms] ease-[cubic-bezier(0.22,1,0.36,1)]'
       }`}
     >
-      {/* Top Bar: Minimize + Status + "..." Action Menu (respects Dynamic Island / Notch) */}
       <header
         onTouchStart={handlePlayerTouchStart}
         onTouchMove={handlePlayerTouchMove}
@@ -1072,9 +1094,7 @@ export function FullScreenPlayer() {
         </button>
       </header>
 
-      {/* Main Stage */}
       <div className="mx-auto flex w-full max-w-2xl flex-1 min-h-0 flex-col justify-between overflow-y-auto px-5 pb-safe-controls">
-        {/* Media / Artwork / Time-Synced Lyrics Stage (Swipe down to minimize) */}
         <div
           onTouchStart={handlePlayerTouchStart}
           onTouchMove={handlePlayerTouchMove}
@@ -1136,7 +1156,6 @@ export function FullScreenPlayer() {
           )}
         </div>
 
-        {/* Inline Error, PiP Message, or Download/Share Notice */}
         {(playerError || pipMessage || actionNotice) && (
           <div
             role="alert"
@@ -1162,7 +1181,6 @@ export function FullScreenPlayer() {
           </div>
         )}
 
-        {/* Primary Playback Controls (Swipe up from bottom opens Up Next) */}
         <div
           onTouchStart={(e) => {
             const target = e.target as HTMLElement | null;
@@ -1234,7 +1252,6 @@ export function FullScreenPlayer() {
             </div>
           </div>
 
-          {/* Transport Row */}
           <div className="flex items-center justify-between gap-2 px-1">
             <button
               type="button"
@@ -1297,7 +1314,6 @@ export function FullScreenPlayer() {
             </button>
           </div>
 
-          {/* Expandable 5-Option Balanced Speed Selector Bar */}
           {showSpeedBar && (
             <div
               aria-label="Playback speed options"
@@ -1323,9 +1339,7 @@ export function FullScreenPlayer() {
             </div>
           )}
 
-          {/* Minimal Icon-Only Bottom Bar */}
           <div className="flex items-center justify-around pt-1">
-            {/* 1. 3-State Loop Icon Button */}
             <button
               type="button"
               onClick={cycleLoopMode}
@@ -1341,7 +1355,6 @@ export function FullScreenPlayer() {
               {loopMode === 'one' ? <Repeat1 size={18} /> : <Repeat size={18} />}
             </button>
 
-            {/* 2. Video / Audio Mode Toggle Icon Button */}
             <button
               type="button"
               onClick={toggleAudioOnlyMode}
@@ -1356,7 +1369,6 @@ export function FullScreenPlayer() {
               {audioOnlyMode ? <Headphones size={18} /> : <Video size={18} />}
             </button>
 
-            {/* 3. Expandable Playback Speed Icon Button */}
             <button
               type="button"
               onClick={() => setShowSpeedBar((prev) => !prev)}
@@ -1377,7 +1389,6 @@ export function FullScreenPlayer() {
               )}
             </button>
 
-            {/* 4. Time-Synced Lyrics Toggle Icon Button */}
             <button
               type="button"
               disabled={!lyrics.hasLyrics}
@@ -1395,7 +1406,6 @@ export function FullScreenPlayer() {
               <MicVocal size={18} />
             </button>
 
-            {/* 5. Up Next Queue Drawer Icon Button */}
             <button
               type="button"
               onClick={() => setIsQueueOpen(true)}
@@ -1413,7 +1423,6 @@ export function FullScreenPlayer() {
         </div>
       </div>
 
-      {/* YouTube Music-Style Expandable "Up Next" Overlay */}
       {queueMounted && (
         <div
           aria-label="Up Next Drawer"
@@ -1421,7 +1430,6 @@ export function FullScreenPlayer() {
             queueEntered ? 'opacity-100' : 'opacity-0'
           }`}
         >
-          {/* Compact Pinned Now Playing Bar (~18% top area) */}
           <div className="mx-auto flex w-full max-w-2xl shrink-0 items-center justify-between gap-2.5 px-4 py-3">
             <button
               type="button"
@@ -1472,7 +1480,6 @@ export function FullScreenPlayer() {
             </div>
           </div>
 
-          {/* Up Next Sheet (~82% height, slides smoothly up from bottom) */}
           <div
             style={{
               transform: queueEntered
@@ -1485,7 +1492,6 @@ export function FullScreenPlayer() {
                 : 'transition-transform duration-300 ease-[cubic-bezier(0.22,1,0.36,1)]'
             }`}
           >
-            {/* Top Drag Handle + Header */}
             <div
               onTouchStart={(e) => {
                 const t = e.touches[0];
@@ -1573,12 +1579,10 @@ export function FullScreenPlayer() {
               </div>
             </div>
 
-            {/* Scrollable Queue Body: 2 Clean Sections ONLY (Now Playing + Autoplay) */}
             <div
               ref={queueScrollContainerRef}
               className="relative flex-1 overflow-y-auto px-4 py-3 pb-safe-controls space-y-4"
             >
-              {/* Section 1: Now Playing (all non-autoplay tracks with press-hold-and-drag GripVertical handles) */}
               {queueSections.nowPlaying.length > 0 && (
                 <div>
                   <p className="mb-1.5 px-1 text-[11px] font-semibold uppercase tracking-wider text-[var(--text-secondary)]">
@@ -1592,7 +1596,6 @@ export function FullScreenPlayer() {
                 </div>
               )}
 
-              {/* Section 2: Autoplay (rendered ONLY when autoplayRelated is ON; clean rows with only "..." menu) */}
               {autoplayRelated && queueSections.autoplay.length > 0 && (
                 <div>
                   <p className="mb-1.5 px-1 text-[11px] font-semibold uppercase tracking-wider text-[var(--text-secondary)]">
@@ -1610,7 +1613,6 @@ export function FullScreenPlayer() {
         </div>
       )}
 
-      {/* Track Actions, Remove from Queue & Integrated Sleep Timer Sheet */}
       <MediaActionSheet
         target={trackMenuTarget}
         playlists={playlists}
