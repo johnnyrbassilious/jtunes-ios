@@ -1155,14 +1155,18 @@ export function PlayerProvider({
         );
         return;
       }
-      if (resolved.fallbackUrl) {
-        setOverrideStreamUrl(resolved.fallbackUrl);
-        return;
-      }
       if (ytId) {
+        if (resolved.fallbackUrl) {
+          setOverrideStreamUrl(resolved.fallbackUrl);
+          return;
+        }
         stopBackgroundKeepAlive();
         triedFallbackStageRef.current = 2;
         setYoutubeFallbackId(ytId);
+        return;
+      }
+      if (resolved.fallbackUrl) {
+        setOverrideStreamUrl(resolved.fallbackUrl);
         return;
       }
       stopBackgroundKeepAlive();
@@ -2850,13 +2854,23 @@ export function PlayerProvider({
       return;
     }
 
-    const targetUrl = currentTrack.sourceUrl || currentTrack.url || '';
-    const ytId = extractYouTubeVideoId(targetUrl, currentTrack.id);
-    if (triedFallbackStageRef.current < 2 && ytId) {
+    // A YouTube item on the proxy has nowhere left to go: use the embed.
+    const failedYtId = extractYouTubeVideoId(
+      currentTrack.sourceUrl || currentTrack.url || ''
+    );
+    if (overrideStreamUrl && failedYtId) {
+      setOverrideStreamUrl(null);
+      setPlayerError(null);
+      setIsBuffering(true);
+      setYoutubeFallbackId(failedYtId);
+      return;
+    }
+
+    if (triedFallbackStageRef.current < 2 && failedYtId) {
       triedFallbackStageRef.current = 2;
       setPlayerError(null);
       setIsBuffering(true);
-      setYoutubeFallbackId(ytId);
+      setYoutubeFallbackId(failedYtId);
       return;
     }
 
@@ -2900,7 +2914,7 @@ export function PlayerProvider({
       const base = normalizeBackendUrl(backendUrl) || DEFAULT_BACKEND_URL;
       const altQuery = `${currentTrack.title} ${currentTrack.uploader} lyrics audio`.trim();
       const searchUrl = `${base}/api/search?__route=search&q=${encodeURIComponent(altQuery)}&filter=all`;
-      const resp = await fetch(searchUrl);
+      const resp = await fetch(searchUrl, { headers: { 'X-Jtunes-Route': 'search' } });
       if (!resp.ok) {
         throw new Error(`HTTP ${resp.status}`);
       }
@@ -3199,6 +3213,8 @@ export function PlayerProvider({
 
 export function usePlayer(): PlayerContextValue {
   const ctx = useContext(PlayerContext);
-  if (!ctx) throw new Error('usePlayer must be used inside a PlayerProvider');
+  if (!ctx) {
+    throw new Error('usePlayer must be used inside a PlayerProvider');
+  }
   return ctx;
 }
