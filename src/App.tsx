@@ -149,7 +149,6 @@ function TubidyAppShell({
   const [activeTab, setActiveTab] = useState<TabId>('search');
   const [tabDirection, setTabDirection] = useState<-1 | 0 | 1>(0);
 
-  // Strict zero-mock-data rule: every state list initializes as empty []
   const [searchQuery, setSearchQuery] = useState('');
   const [activeFilter, setActiveFilter] = useState<SearchFilterType>('all');
   const [searchResults, setSearchResults] = useState<MediaItem[]>([]);
@@ -183,7 +182,6 @@ function TubidyAppShell({
     [activeTab]
   );
 
-  // Hydrate offline mediaFiles & playlists from TubidyOfflineDB on launch
   useEffect(() => {
     let mounted = true;
     void (async () => {
@@ -208,6 +206,17 @@ function TubidyAppShell({
         exportObjectUrlRef.current = null;
       }
     };
+  }, []);
+
+  // Let the full-screen player push library changes without prop drilling
+  useEffect(() => {
+    const reloadLibrary = () => {
+      void getAllMediaFromDB()
+        .then((files) => setLibraryFiles(files))
+        .catch(() => {});
+    };
+    window.addEventListener('jtunes:library-updated', reloadLibrary);
+    return () => window.removeEventListener('jtunes:library-updated', reloadLibrary);
   }, []);
 
   const offlineFileToPlayable = useCallback(
@@ -368,7 +377,6 @@ function TubidyAppShell({
         await saveMediaToDB(record);
         setLibraryFiles((prev) => [record, ...prev]);
 
-        // Mirror the finished file onto the device so it lands in the Files app.
         try {
           if (Capacitor.isNativePlatform()) {
             const baseName = sanitizeFilename(
@@ -473,7 +481,6 @@ function TubidyAppShell({
     [runDownloadAndSave, selectTabWithDirection]
   );
 
-  // Convert/package audio as MP3 (audio/mpeg) and trigger native iOS Share Sheet or download fallback
   const handleShareMp3 = useCallback(
     async (target: ActionSheetTarget) => {
       if (isSharingMp3) {
@@ -942,7 +949,6 @@ export default function App() {
     () => getSavedListenHistory().length
   );
 
-  // Apply themeMode + accentTheme immediately and listen live to OS theme when set to 'system'
   useEffect(() => {
     const isDark = applyThemeModeToDocument(themeMode);
     setResolvedIsDark(isDark);
