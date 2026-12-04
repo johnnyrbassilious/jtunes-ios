@@ -102,20 +102,21 @@ const BASE_CLIENTS: Client[] = [
 ];
 
 const MUSIC_SEARCH_CLIENT: Client = BASE_CLIENTS[5];
-
-// Base64 of the YouTube Music "Songs" filter chip
 const MUSIC_SONGS_PARAMS = 'EgWKAQIIAWoKEAkQBRAKEAMQBA==';
 
 const PIPED_INSTANCES = [
   'https://pipedapi.kavin.rocks',
   'https://api.piped.private.coffee',
   'https://pipedapi.adminforge.de',
+  'https://pipedapi.drgns.space',
+  'https://pipedapi.reallyaweso.me',
 ];
 
 const INVIDIOUS_INSTANCES = [
   'https://inv.nadeko.net',
   'https://invidious.nerdvpn.de',
   'https://yewtu.be',
+  'https://invidious.f5.si',
 ];
 
 const EXPIRY_SAFETY_MS = 60_000;
@@ -155,9 +156,11 @@ export function computeStreamExpiry(streamUrl: string): number {
 
 type RawFormat = Record<string, unknown>;
 
-const mimeOf = (f: RawFormat) => (typeof f.mimeType === 'string' ? f.mimeType : typeof f.type === 'string' ? f.type : '');
+const mimeOf = (f: RawFormat) =>
+  typeof f.mimeType === 'string' ? f.mimeType : typeof f.type === 'string' ? f.type : '';
 const urlOf = (f: RawFormat) => (typeof f.url === 'string' ? f.url : '');
-const heightOf = (f: RawFormat) => Number(f.height ?? 0) || Number(String(f.qualityLabel ?? '').replace(/\D/g, '')) || 0;
+const heightOf = (f: RawFormat) =>
+  Number(f.height ?? 0) || Number(String(f.qualityLabel ?? '').replace(/\D/g, '')) || 0;
 const bitrateOf = (f: RawFormat) => Number(f.bitrate ?? f.averageBitrate ?? 0) || 0;
 
 function cleanMime(f: RawFormat, fallback: string): string {
@@ -171,16 +174,41 @@ function parseDurationText(text: string | undefined): number {
   return parts.reduce((acc, part) => acc * 60 + part, 0);
 }
 
+/**
+ * Two transports: plain fetch first (Piped/Invidious allow CORS), then native
+ * CapacitorHttp (needed for youtubei, which sends no CORS headers).
+ */
 async function fetchJson(
   url: string,
   init: { method?: string; headers?: Record<string, string>; body?: string } = {},
   timeoutMs = 5000
 ): Promise<Record<string, unknown> | null> {
+  const method = init.method ?? 'GET';
+  const headers = { Accept: 'application/json', ...(init.headers ?? {}) };
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const resp = await fetch(url, {
+      method,
+      headers,
+      body: init.body,
+      signal: controller.signal,
+    });
+    if (resp.ok) {
+      return (await resp.json()) as Record<string, unknown>;
+    }
+  } catch {
+    // Fall through to the native transport
+  } finally {
+    clearTimeout(timer);
+  }
+
   try {
     const resp = await CapacitorHttp.request({
       url,
-      method: init.method ?? 'GET',
-      headers: { Accept: 'application/json', ...(init.headers ?? {}) },
+      method,
+      headers,
       data: init.body ? JSON.parse(init.body) : undefined,
       connectTimeout: timeoutMs,
       readTimeout: timeoutMs,
@@ -227,7 +255,6 @@ async function postInnertube(
   );
 }
 
-/** Grab a visitor id once; some clients reject requests without one. */
 async function ensureVisitorData(): Promise<void> {
   if (cachedVisitorData) return;
   const json = await fetchJson('https://www.youtube.com/sw.js_data', {}, 4000);
@@ -242,7 +269,7 @@ async function ensureVisitorData(): Promise<void> {
       }
     }
   } catch {
-    // Visitor data is optional
+    // Optional
   }
 }
 
@@ -258,13 +285,13 @@ export async function searchYouTubeDirect(
   if (musicOnly) {
     const viaMusic = await searchYouTubeMusic(query, limit);
     if (viaMusic.length > 0) return viaMusic;
-    return searchPipedMusic(query, limit);
+    return searchPiped(query, limit, 'music_songs', true);
   }
 
   await ensureVisitorData();
   const items = await searchInnertube(query, limit);
   if (items.length > 0) return items;
-  return searchPipedVideos(query, limit);
+  return searchPiped(query, limit, 'videos', false);
 }
 
 async function searchYouTubeMusic(query: string, limit: number): Promise<MediaItem[]> {
@@ -323,17 +350,14 @@ function extractRenderers(contents: unknown, limit: number, music: boolean): Med
     const title = extractRendererTitle(r);
     if (!title) continue;
 
-    const uploader = extractRendererByline(r);
-    const thumbnail = extractRendererThumb(r);
-
     seen.add(videoId);
     items.push({
       id: `yt_${videoId}`,
       url: `https://www.youtube.com/watch?v=${videoId}`,
       title: title.trim(),
-      uploader: uploader.trim() || (music ? 'YouTube Music' : 'YouTube'),
+      uploader: extractRendererByline(r).trim() || (music ? 'YouTube Music' : 'YouTube'),
       duration: extractRendererDuration(r),
-      thumbnail,
+      thumbnail: extractRendererThumb(r),
       platform: music ? 'YT Music' : 'YouTube',
       mediaType: music ? 'audio' : 'video',
       isLiveRadio: false,
@@ -350,8 +374,7 @@ function extractRendererVideoId(r: Record<string, unknown>): string {
   const endpoint = r.navigationEndpoint as Record<string, unknown> | undefined;
   const watch = endpoint?.watchEndpoint as Record<string, unknown> | undefined;
   if (typeof watch?.videoId === 'string') return watch.videoId;
-  const overlay = JSON.stringify(r);
-  const m = /"videoId":"([a-zA-Z0-9_-]{11})"/.exec(overlay);
+  const m = /"videoId":"([a-zA-Z0-9_-]{11})"/.exec(JSON.stringify(r));
   return m ? m[1] : '';
 }
 
@@ -426,16 +449,21 @@ function extractRendererDuration(r: Record<string, unknown>): number {
   return 0;
 }
 
-async function searchPipedMusic(query: string, limit: number): Promise<MediaItem[]> {
+async function searchPiped(
+  query: string,
+  limit: number,
+  filter: string,
+  music: boolean
+): Promise<MediaItem[]> {
   for (const host of PIPED_INSTANCES) {
     const json = await fetchJson(
-      `${host}/search?q=${encodeURIComponent(query)}&filter=music_songs`,
+      `${host}/search?q=${encodeURIComponent(query)}&filter=${filter}`,
       {},
       6000
     );
     const list = Array.isArray(json?.items) ? (json.items as Array<Record<string, unknown>>) : [];
     if (list.length === 0) continue;
-    return list
+    const mapped = list
       .map((entry) => {
         const id = extractYouTubeVideoId(String(entry.url ?? ''));
         if (!id || !entry.title) return null;
@@ -443,43 +471,17 @@ async function searchPipedMusic(query: string, limit: number): Promise<MediaItem
           id: `yt_${id}`,
           url: `https://www.youtube.com/watch?v=${id}`,
           title: String(entry.title).trim(),
-          uploader: String(entry.uploaderName ?? 'YouTube Music').trim(),
+          uploader: String(entry.uploaderName ?? (music ? 'YouTube Music' : 'YouTube')).trim(),
           duration: Number(entry.duration) || 0,
           thumbnail: String(entry.thumbnail ?? ''),
-          platform: 'YT Music',
-          mediaType: 'audio' as const,
+          platform: music ? 'YT Music' : 'YouTube',
+          mediaType: music ? ('audio' as const) : ('video' as const),
           isLiveRadio: false,
         };
       })
       .filter((x): x is MediaItem => x !== null)
       .slice(0, limit);
-  }
-  return [];
-}
-
-async function searchPipedVideos(query: string, limit: number): Promise<MediaItem[]> {
-  for (const host of PIPED_INSTANCES) {
-    const json = await fetchJson(`${host}/search?q=${encodeURIComponent(query)}&filter=videos`, {}, 6000);
-    const list = Array.isArray(json?.items) ? (json.items as Array<Record<string, unknown>>) : [];
-    if (list.length === 0) continue;
-    return list
-      .map((entry) => {
-        const id = extractYouTubeVideoId(String(entry.url ?? ''));
-        if (!id || !entry.title) return null;
-        return {
-          id: `yt_${id}`,
-          url: `https://www.youtube.com/watch?v=${id}`,
-          title: String(entry.title).trim(),
-          uploader: String(entry.uploaderName ?? 'YouTube').trim(),
-          duration: Number(entry.duration) || 0,
-          thumbnail: String(entry.thumbnail ?? ''),
-          platform: 'YouTube',
-          mediaType: 'video' as const,
-          isLiveRadio: false,
-        };
-      })
-      .filter((x): x is MediaItem => x !== null)
-      .slice(0, limit);
+    if (mapped.length > 0) return mapped;
   }
   return [];
 }
@@ -510,9 +512,7 @@ function pickFromFormats(
 
   const desired = Number.parseInt(String(quality), 10) || 720;
 
-  const progressive = formats.filter(
-    (f) => playable(f) && mimeOf(f).includes('video/mp4')
-  );
+  const progressive = formats.filter((f) => playable(f) && mimeOf(f).includes('video/mp4'));
   if (progressive.length > 0) {
     const sorted = [...progressive].sort((a, b) => heightOf(b) - heightOf(a));
     const chosen =
@@ -598,7 +598,7 @@ async function resolveViaInnertube(
 async function resolveViaPiped(
   videoId: string,
   mode: MediaFormatMode,
-  quality: Quality
+  quality: VideoQuality
 ): Promise<ResolvedYouTubeStream | null> {
   for (const host of PIPED_INSTANCES) {
     const json = await fetchJson(`${host}/streams/${videoId}`, {}, 6000);
@@ -631,9 +631,7 @@ async function resolveViaPiped(
       return { url: urlOf(chosen), mime: 'video/mp4', height: heightOf(chosen) };
     }
 
-    const adaptive = videoStreams.filter(
-      (f) => urlOf(f).length > 0 && mimeOf(f).includes('mp4')
-    );
+    const adaptive = videoStreams.filter((f) => urlOf(f).length > 0 && mimeOf(f).includes('mp4'));
     if (adaptive.length > 0) {
       const sorted = [...adaptive].sort((a, b) => heightOf(b) - heightOf(a));
       const chosen = sorted.find((f) => heightOf(f) <= desired) ?? sorted[0];
@@ -658,23 +656,23 @@ async function resolveViaPiped(
 async function resolveViaInvidious(
   videoId: string,
   mode: MediaFormatMode,
-  quality: Quality
+  quality: VideoQuality
 ): Promise<ResolvedYouTubeStream | null> {
   for (const host of INVIDIOUS_INSTANCES) {
-    const json = await fetchJson(`${host}/api/v1/videos/${videoId}?fields=adaptiveFormats,formatStreams`, {}, 6000);
+    const json = await fetchJson(
+      `${host}/api/v1/videos/${videoId}?fields=adaptiveFormats,formatStreams`,
+      {},
+      6000
+    );
     if (!json) continue;
 
     const adaptive = Array.isArray(json.adaptiveFormats)
       ? (json.adaptiveFormats as RawFormat[])
       : [];
-    const muxed = Array.isArray(json.formatStreams)
-      ? (json.formatStreams as RawFormat[])
-      : [];
+    const muxed = Array.isArray(json.formatStreams) ? (json.formatStreams as RawFormat[]) : [];
 
     if (mode === 'audio') {
-      const pool = adaptive.filter(
-        (f) => urlOf(f).length > 0 && mimeOf(f).startsWith('audio/')
-      );
+      const pool = adaptive.filter((f) => urlOf(f).length > 0 && mimeOf(f).startsWith('audio/'));
       if (pool.length === 0) continue;
       const sorted = [...pool].sort((a, b) => bitrateOf(b) - bitrateOf(a));
       return { url: urlOf(sorted[0]), mime: cleanMime(sorted[0], 'audio/mp4') };
@@ -691,9 +689,7 @@ async function resolveViaInvidious(
       return { url: urlOf(chosen), mime: 'video/mp4', height: heightOf(chosen) };
     }
 
-    const video = adaptive.filter(
-      (f) => urlOf(f).length > 0 && mimeOf(f).startsWith('video/')
-    );
+    const video = adaptive.filter((f) => urlOf(f).length > 0 && mimeOf(f).startsWith('video/'));
     if (video.length > 0) {
       const sorted = [...video].sort((a, b) => heightOf(b) - heightOf(a));
       const chosen = sorted.find((f) => heightOf(f) <= desired) ?? sorted[0];
@@ -715,10 +711,6 @@ async function resolveViaInvidious(
   return null;
 }
 
-/**
- * Three independent networks, tried in order of reliability.
- * InnerTube first, then Piped, then Invidious.
- */
 export async function resolveYouTubeDirect(
   videoId: string,
   mode: MediaFormatMode,
